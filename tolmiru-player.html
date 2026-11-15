@@ -89,11 +89,11 @@ ol.list li[hidden]{display:none}
 ol.list li > button:first-child{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 ol.list .grip{
   width:40px;height:44px;flex:none;display:grid;place-items:center;color:var(--muted);font-size:1.3rem;
-  touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none;
+  touch-action:pan-y;cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
 }
 ol.list li.dragging{background:var(--chip);box-shadow:0 4px 14px rgba(0,0,0,.25);position:relative;z-index:1;border-radius:8px}
-ol.list li.movable{display:flex;align-items:center}
-ol.list li.movable > button:first-child{flex:1;min-width:0}
+ol.list li{display:flex;align-items:center}
+ol.list li > button:first-child{flex:1;min-width:0}
 ol.list .mv{
   width:40px;height:40px;flex:none;display:grid;place-items:center;grid-template-columns:none;
   padding:0;color:var(--muted);font-size:.8rem;border-radius:8px;
@@ -168,7 +168,7 @@ button:disabled{opacity:.35;cursor:default}
 <body>
 <div class="wrap">
   <header>
-    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.1</span></h1>
+    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.4</span></h1>
     <span class="count" id="count"></span>
   </header>
   <div class="pickers">
@@ -231,7 +231,7 @@ button:disabled{opacity:.35;cursor:default}
     <span>新しく増えた曲だけを読み込みます。<br>前回の曲はそのまま続きから再生できます。</span>
   </label>
   <button class="start-skip" id="startSkip">選ばずに始める</button>
-  <p class="start-ver">トルミル プレーヤー v2.1</p>
+  <p class="start-ver">トルミル プレーヤー v2.4</p>
 </div>
 
 <div class="dim" id="dim" role="dialog" aria-label="省電力モード">
@@ -404,14 +404,6 @@ button:disabled{opacity:.35;cursor:default}
         try { t.mime = sniffType(new Uint8Array(await t.blob.slice(0, 16).arrayBuffer()), t.name); }
         catch { t.mime = ''; }
       }
-      if (t.id in artistCache) t.artist = artistCache[t.id];
-      else {
-        let a = '';
-        try { a = await readArtistTag(t); } catch {}
-        t.artist = a || artistFromName(t.name);
-        artistCache[t.id] = t.artist;
-        changed = true;
-      }
     }
     if (changed) LS.set('artists', artistCache);
   }
@@ -435,7 +427,15 @@ button:disabled{opacity:.35;cursor:default}
   const titleOf = t => titles[t.id] || displayName(t.name);
   const artistCache = LS.get('artists', {});
   const artistEdit = LS.get('artistEdit', {});
-  const artistOf = t => artistEdit[t.id] || t.artist || artistCache[t.id] || '';
+  // the artist is the first part of the song name (uses the renamed name if changed)
+  function artistFromTitle(s){
+    s = s.replace(/^\s*(?:[【\[(（][^】\])）]*[】\])）]\s*)+/, '').trim();
+    let m = s.match(/^(.+?)\s*[-－–—_／/:：|｜「『]/);
+    if (!m) m = s.match(/^(\S+)\s/);
+    return m ? m[1].trim() : '';
+  }
+  const artistOf = t => artistEdit[t.id] || artistFromTitle(titleOf(t));
+  const sameArtist = (x, y) => !!x && !!y && norm(x) === norm(y);
   function rename(t){
     const v = prompt('表示する曲名を入力してください（空欄にすると元の名前に戻ります）', titleOf(t));
     if (v === null) return;
@@ -445,7 +445,7 @@ button:disabled{opacity:.35;cursor:default}
     const a = prompt('歌手名を入力してください（空欄にすると自動判定に戻ります）', artistOf(t));
     if (a !== null){
       const s = a.trim();
-      if (s && s !== t.artist) artistEdit[t.id] = s; else delete artistEdit[t.id];
+      if (s && s !== artistFromTitle(titleOf(t))) artistEdit[t.id] = s; else delete artistEdit[t.id];
       LS.set('artistEdit', artistEdit);
     }
     const cur = current >= 0 ? tracks[current] : null;
@@ -573,10 +573,6 @@ button:disabled{opacity:.35;cursor:default}
       li.appendChild(b);
       if (sortMode === 'custom'){
         li.classList.add('movable');
-        const grip = document.createElement('span');
-        grip.className = 'grip'; grip.textContent = '≡'; grip.title = 'ドラッグで並べ替え';
-        grip.addEventListener('pointerdown', e => startDrag(e, li));
-        li.appendChild(grip);
         [['▲', -1, '上へ'], ['▼', 1, '下へ']].forEach(([s, d, label]) => {
           const m = document.createElement('button');
           m.className = 'mv'; m.textContent = s; m.setAttribute('aria-label', label);
@@ -584,6 +580,11 @@ button:disabled{opacity:.35;cursor:default}
           m.onclick = () => move(i, d);
           li.appendChild(m);
         });
+        const grip = document.createElement('span');
+        grip.className = 'grip'; grip.textContent = '≡'; grip.title = '長押ししてからドラッグで並べ替え';
+        grip.addEventListener('pointerdown', e => armDrag(e, li));
+        grip.addEventListener('contextmenu', e => e.preventDefault());
+        li.appendChild(grip);
       }
       list.appendChild(li);
     });
@@ -665,7 +666,7 @@ button:disabled{opacity:.35;cursor:default}
       if (a){
         for (let k = 1; k <= order.length; k++){
           const p = (pos + k) % order.length;
-          if (artistOf(tracks[order[p]]) === a){ pos = p; load(order[p], { autoplay: true }); return; }
+          if (sameArtist(artistOf(tracks[order[p]]), a)){ pos = p; load(order[p], { autoplay: true }); return; }
         }
       }
     }
@@ -689,7 +690,7 @@ button:disabled{opacity:.35;cursor:default}
       if (a){
         for (let k = 1; k <= order.length; k++){
           const p = (pos - k + order.length * 2) % order.length;
-          if (artistOf(tracks[order[p]]) === a){ pos = p; load(order[p], { autoplay: true }); return; }
+          if (sameArtist(artistOf(tracks[order[p]]), a)){ pos = p; load(order[p], { autoplay: true }); return; }
         }
       }
     }
@@ -833,7 +834,7 @@ button:disabled{opacity:.35;cursor:default}
     if (repeat === 'artist' && current >= 0){
       const a = artistOf(tracks[current]);
       setNotice(a
-        ? '「' + a + '」の曲を繰り返します（' + tracks.filter(x => artistOf(x) === a).length + '曲）。'
+        ? '「' + a + '」の曲を繰り返します（' + tracks.filter(x => sameArtist(artistOf(x), a)).length + '曲）。'
         : 'この曲は歌手名がわからないため、全曲を繰り返します。曲名を長押しすると歌手名を設定できます。');
     }
   };
@@ -895,12 +896,29 @@ button:disabled{opacity:.35;cursor:default}
     afterReorder(cur);
   }
   // drag the ≡ handle to reorder (custom order only)
-  function startDrag(e, li){
-    e.preventDefault();
+  let reordering = false;
+  document.addEventListener('touchmove', e => { if (reordering) e.preventDefault(); }, { passive: false });
+  function armDrag(e, li){
+    const sx = e.clientX, sy = e.clientY;
+    let y = sy;
+    const mv = ev => { y = ev.clientY; if (Math.abs(ev.clientX - sx) > 8 || Math.abs(ev.clientY - sy) > 8) stop(); };
+    const stop = () => {
+      clearTimeout(timer);
+      removeEventListener('pointermove', mv);
+      removeEventListener('pointerup', stop);
+      removeEventListener('pointercancel', stop);
+    };
+    const timer = setTimeout(() => { stop(); startDrag(y, li); }, 350);
+    addEventListener('pointermove', mv);
+    addEventListener('pointerup', stop);
+    addEventListener('pointercancel', stop);
+  }
+  function startDrag(y0, li){
+    reordering = true;
     const list = $('list');
     const cur = current >= 0 ? tracks[current] : null;
     li.classList.add('dragging');
-    let lastY = e.clientY;
+    let lastY = y0;
     const place = y => {
       const items = [...list.children].filter(x => x !== li && !x.hidden);
       const before = items.find(x => { const r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
@@ -915,6 +933,7 @@ button:disabled{opacity:.35;cursor:default}
     }, 16);
     const onMove = ev => { ev.preventDefault(); lastY = ev.clientY; place(lastY); };
     const onUp = () => {
+      reordering = false;
       clearInterval(scroller);
       removeEventListener('pointermove', onMove);
       removeEventListener('pointerup', onUp);
@@ -1002,7 +1021,7 @@ button:disabled{opacity:.35;cursor:default}
 
   // ---------- auto update ----------
   // compares this page's version with the one on the server and reloads the newest page
-  const APP_VERSION = 'v2.1';
+  const APP_VERSION = 'v2.4';
   async function checkUpdate(){
     if (!navigator.onLine || !audio.paused) return;
     try {
