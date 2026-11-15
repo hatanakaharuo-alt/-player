@@ -66,6 +66,8 @@ ol.list button{
 }
 ol.list .n{color:var(--muted);font-variant-numeric:tabular-nums;font-size:.8rem;text-align:right}
 ol.list .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ol.list .tt,ol.list .ar{display:block;overflow:hidden;text-overflow:ellipsis}
+ol.list .ar{font-size:.75rem;color:var(--muted);font-weight:400}
 ol.list li.current button{color:var(--accent);font-weight:700}
 ol.list li.current .n{color:var(--accent)}
 
@@ -166,7 +168,7 @@ button:disabled{opacity:.35;cursor:default}
 <body>
 <div class="wrap">
   <header>
-    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.0</span></h1>
+    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.1</span></h1>
     <span class="count" id="count"></span>
   </header>
   <div class="pickers">
@@ -229,7 +231,7 @@ button:disabled{opacity:.35;cursor:default}
     <span>新しく増えた曲だけを読み込みます。<br>前回の曲はそのまま続きから再生できます。</span>
   </label>
   <button class="start-skip" id="startSkip">選ばずに始める</button>
-  <p class="start-ver">トルミル プレーヤー v2.0</p>
+  <p class="start-ver">トルミル プレーヤー v2.1</p>
 </div>
 
 <div class="dim" id="dim" role="dialog" aria-label="省電力モード">
@@ -297,13 +299,121 @@ button:disabled{opacity:.35;cursor:default}
     const ext = ((name.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
     return { mp3: 'audio/mpeg', m4a: 'audio/mp4', m4b: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', webm: 'audio/webm', caf: 'audio/x-caf' }[ext] || '';
   }
+  // ---------- artist detection ----------
+  function decodeText(u){
+    if (!u.length) return '';
+    const enc = u[0], d = u.subarray(1);
+    let s = '';
+    try {
+      if (enc === 0){
+        const hi = d.some(x => x > 0x7F);
+        try { s = hi ? new TextDecoder('shift_jis', { fatal: true }).decode(d) : new TextDecoder('latin1').decode(d); }
+        catch { s = new TextDecoder('latin1').decode(d); }
+      } else if (enc === 1){
+        s = d[0] === 0xFE && d[1] === 0xFF ? new TextDecoder('utf-16be').decode(d.subarray(2)) : new TextDecoder('utf-16le').decode(d);
+      } else if (enc === 2) s = new TextDecoder('utf-16be').decode(d);
+      else s = new TextDecoder('utf-8').decode(d);
+    } catch { s = ''; }
+    return s.split('\u0000')[0].trim();
+  }
+  function findMp4Artist(b){
+    const u32 = p => ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0;
+    const typ = p => String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]);
+    const readData = (s, e) => {
+      if (s + 16 > e || typ(s + 4) !== 'data') return '';
+      return new TextDecoder('utf-8').decode(b.subarray(s + 16, Math.min(s + u32(s), e))).trim();
+    };
+    const walk = (s, e) => {
+      let p = s;
+      while (p + 8 <= e){
+        const sz = u32(p);
+        if (sz < 8 || p + sz > e) break;
+        const type = typ(p + 4), cs = p + 8, ce = p + sz;
+        if (type === '\u00A9ART' || type === 'aART'){ const r = readData(cs, ce); if (r) return r; }
+        else if (type === 'udta' || type === 'ilst'){ const r = walk(cs, ce); if (r) return r; }
+        else if (type === 'meta'){ const r = walk(cs + (typ(cs + 4) === 'hdlr' ? 0 : 4), ce); if (r) return r; }
+        p += sz;
+      }
+      return '';
+    };
+    return walk(0, b.length);
+  }
+  async function readArtistTag(t){
+    const rd = async (o, n) => new Uint8Array(await t.blob.slice(o, o + n).arrayBuffer());
+    if (t.mime === 'audio/mpeg' || t.mime === 'audio/aac'){
+      const h = await rd(0, 10);
+      if (h[0] !== 0x49 || h[1] !== 0x44 || h[2] !== 0x33) return '';
+      const ver = h[3];
+      const ss = (a, p) => (a[p] << 21) | (a[p + 1] << 14) | (a[p + 2] << 7) | a[p + 3];
+      const be = (a, p) => ((a[p] << 24) | (a[p + 1] << 16) | (a[p + 2] << 8) | a[p + 3]) >>> 0;
+      const b = await rd(10, Math.min(ss(h, 6), 4 * 1024 * 1024));
+      let p = 0;
+      if (h[5] & 0x40) p = ver === 4 ? ss(b, 0) : be(b, 0) + 4;
+      if (ver === 2){
+        while (p + 6 <= b.length){
+          const id = String.fromCharCode(b[p], b[p + 1], b[p + 2]);
+          const fs = (b[p + 3] << 16) | (b[p + 4] << 8) | b[p + 5];
+          if (!fs || !/^[A-Z0-9]{3}$/.test(id)) break;
+          if (id === 'TP1') return decodeText(b.subarray(p + 6, p + 6 + fs));
+          p += 6 + fs;
+        }
+        return '';
+      }
+      while (p + 10 <= b.length){
+        const id = String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]);
+        if (!/^[A-Z0-9]{4}$/.test(id)) break;
+        const fs = ver === 4 ? ss(b, p + 4) : be(b, p + 4);
+        if (id === 'TPE1') return decodeText(b.subarray(p + 10, p + 10 + fs));
+        p += 10 + fs;
+      }
+      return '';
+    }
+    if (t.mime === 'audio/mp4'){
+      const total = t.blob.size;
+      let off = 0;
+      for (let guard = 0; off + 8 <= total && guard < 64; guard++){
+        const h = await rd(off, 16);
+        let sz = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0, hdr = 8;
+        const type = String.fromCharCode(h[4], h[5], h[6], h[7]);
+        if (sz === 1){ sz = (((h[8] << 24) | (h[9] << 16) | (h[10] << 8) | h[11]) >>> 0) * 4294967296 + (((h[12] << 24) | (h[13] << 16) | (h[14] << 8) | h[15]) >>> 0); hdr = 16; }
+        else if (sz === 0) sz = total - off;
+        if (type === 'moov'){
+          if (sz > 32 * 1024 * 1024) return '';
+          return findMp4Artist(await rd(off + hdr, sz - hdr));
+        }
+        if (sz < hdr) break;
+        off += sz;
+      }
+    }
+    return '';
+  }
+  // fallback: guess from the file name (歌手「曲」 / 歌手 - 曲 / 曲 ／ 歌手)
+  function artistFromName(n){
+    const s = displayName(n).replace(/[【\[(（][^】\])）]*[】\])）]/g, ' ').replace(/\s+/g, ' ').trim();
+    let m = s.match(/^(.+?)\s*[「『]/); if (m) return m[1].trim();
+    m = s.match(/^(.+?)\s+[-－–—]\s+.+$/); if (m) return m[1].trim();
+    m = s.match(/^.+?\s*[／/]\s*(.+)$/); if (m) return m[1].trim();
+    return '';
+  }
+
   const describe = m => ({ 'audio/mp4': 'MP4/M4A', 'audio/webm': 'WebM', 'audio/aac': 'AAC', 'audio/mpeg': 'MP3', 'audio/wav': 'WAV', 'audio/ogg': 'Ogg', 'audio/flac': 'FLAC', 'audio/x-caf': 'CAF', 'audio/amr': 'AMR' }[m] || '不明');
   async function detectTypes(){
+    let changed = false;
     for (const t of tracks){
-      if (t.mime) continue;
-      try { t.mime = sniffType(new Uint8Array(await t.blob.slice(0, 16).arrayBuffer()), t.name); }
-      catch { t.mime = ''; }
+      if (!t.mime){
+        try { t.mime = sniffType(new Uint8Array(await t.blob.slice(0, 16).arrayBuffer()), t.name); }
+        catch { t.mime = ''; }
+      }
+      if (t.id in artistCache) t.artist = artistCache[t.id];
+      else {
+        let a = '';
+        try { a = await readArtistTag(t); } catch {}
+        t.artist = a || artistFromName(t.name);
+        artistCache[t.id] = t.artist;
+        changed = true;
+      }
     }
+    if (changed) LS.set('artists', artistCache);
   }
 
   const collator = new Intl.Collator('ja', { numeric: true });
@@ -323,12 +433,21 @@ button:disabled{opacity:.35;cursor:default}
   // names the user changed by long-pressing (the original files are not renamed)
   const titles = LS.get('titles', {});
   const titleOf = t => titles[t.id] || displayName(t.name);
+  const artistCache = LS.get('artists', {});
+  const artistEdit = LS.get('artistEdit', {});
+  const artistOf = t => artistEdit[t.id] || t.artist || artistCache[t.id] || '';
   function rename(t){
     const v = prompt('表示する曲名を入力してください（空欄にすると元の名前に戻ります）', titleOf(t));
     if (v === null) return;
     const name = v.trim();
     if (!name || name === displayName(t.name)) delete titles[t.id]; else titles[t.id] = name;
     LS.set('titles', titles);
+    const a = prompt('歌手名を入力してください（空欄にすると自動判定に戻ります）', artistOf(t));
+    if (a !== null){
+      const s = a.trim();
+      if (s && s !== t.artist) artistEdit[t.id] = s; else delete artistEdit[t.id];
+      LS.set('artistEdit', artistEdit);
+    }
     const cur = current >= 0 ? tracks[current] : null;
     if (sortMode === 'name' || sortMode === 'name-desc') sortTracks();
     afterReorder(cur);
@@ -437,7 +556,10 @@ button:disabled{opacity:.35;cursor:default}
       const b = document.createElement('button');
       b.innerHTML = '<span class="n"></span><span class="t"></span>';
       b.querySelector('.n').textContent = i + 1;
-      b.querySelector('.t').textContent = titleOf(t);
+      const tEl = b.querySelector('.t');
+      tEl.innerHTML = '<span class="tt"></span><small class="ar"></small>';
+      tEl.querySelector('.tt').textContent = titleOf(t);
+      tEl.querySelector('.ar').textContent = artistOf(t);
       // long press (0.6 s) renames; a normal tap plays
       let lp = null, fired = false, sx = 0, sy = 0;
       const cancel = () => clearTimeout(lp);
@@ -537,9 +659,19 @@ button:disabled{opacity:.35;cursor:default}
   function next(manual){
     if (!tracks.length) return;
     if (!manual && repeat === 'one'){ audio.currentTime = 0; audio.play().catch(() => {}); return; }
+    // same-artist repeat: jump to the next song by the same artist (wraps around)
+    if (repeat === 'artist' && current >= 0){
+      const a = artistOf(tracks[current]);
+      if (a){
+        for (let k = 1; k <= order.length; k++){
+          const p = (pos + k) % order.length;
+          if (artistOf(tracks[order[p]]) === a){ pos = p; load(order[p], { autoplay: true }); return; }
+        }
+      }
+    }
     pos++;
     if (pos >= order.length){
-      if (repeat === 'all' || manual){
+      if (repeat === 'all' || repeat === 'artist' || manual){
         if (shuffle) buildOrder(-1); else pos = 0;
       } else {
         pos = order.length - 1;
@@ -552,6 +684,15 @@ button:disabled{opacity:.35;cursor:default}
   function prev(){
     if (!tracks.length) return;
     if (audio.currentTime > 3){ audio.currentTime = 0; return; }
+    if (repeat === 'artist' && current >= 0){
+      const a = artistOf(tracks[current]);
+      if (a){
+        for (let k = 1; k <= order.length; k++){
+          const p = (pos - k + order.length * 2) % order.length;
+          if (artistOf(tracks[order[p]]) === a){ pos = p; load(order[p], { autoplay: true }); return; }
+        }
+      }
+    }
     pos = pos > 0 ? pos - 1 : order.length - 1;
     load(order[pos], { autoplay: true });
   }
@@ -655,7 +796,7 @@ button:disabled{opacity:.35;cursor:default}
   // ---------- media session (lock screen / background controls) ----------
   function setMeta(title){
     if (!('mediaSession' in navigator)) return;
-    try { navigator.mediaSession.metadata = new MediaMetadata({ title, artist: 'トルミル', album: 'トルミル プレーヤー' }); } catch {}
+    try { navigator.mediaSession.metadata = new MediaMetadata({ title, artist: (current >= 0 && artistOf(tracks[current])) || 'トルミル', album: 'トルミル プレーヤー' }); } catch {}
   }
   if ('mediaSession' in navigator){
     const h = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch {} };
@@ -678,7 +819,7 @@ button:disabled{opacity:.35;cursor:default}
   function renderModes(){
     $('shuffleBtn').setAttribute('aria-pressed', shuffle);
     $('repeatBtn').setAttribute('aria-pressed', repeat !== 'off');
-    $('repeatLabel').textContent = { off: '繰り返しなし', all: '全曲繰り返し', one: '1曲繰り返し' }[repeat];
+    $('repeatLabel').textContent = { off: '繰り返しなし', all: '全曲繰り返し', one: '1曲繰り返し', artist: '歌手で繰り返し' }[repeat];
   }
   $('shuffleBtn').onclick = () => {
     shuffle = !shuffle; LS.set('shuffle', shuffle);
@@ -687,8 +828,14 @@ button:disabled{opacity:.35;cursor:default}
     renderModes();
   };
   $('repeatBtn').onclick = () => {
-    repeat = { off: 'all', all: 'one', one: 'off' }[repeat]; LS.set('repeat', repeat);
+    repeat = { off: 'all', all: 'one', one: 'artist', artist: 'off' }[repeat] || 'off'; LS.set('repeat', repeat);
     renderModes();
+    if (repeat === 'artist' && current >= 0){
+      const a = artistOf(tracks[current]);
+      setNotice(a
+        ? '「' + a + '」の曲を繰り返します（' + tracks.filter(x => artistOf(x) === a).length + '曲）。'
+        : 'この曲は歌手名がわからないため、全曲を繰り返します。曲名を長押しすると歌手名を設定できます。');
+    }
   };
 
   // startup folder screen: one tap opens the folder picker
@@ -855,7 +1002,7 @@ button:disabled{opacity:.35;cursor:default}
 
   // ---------- auto update ----------
   // compares this page's version with the one on the server and reloads the newest page
-  const APP_VERSION = 'v2.0';
+  const APP_VERSION = 'v2.1';
   async function checkUpdate(){
     if (!navigator.onLine || !audio.paused) return;
     try {
