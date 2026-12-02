@@ -93,6 +93,20 @@ ol.list .grip{
 }
 ol.list li.dragging{background:var(--chip);box-shadow:0 4px 14px rgba(0,0,0,.25);position:relative;z-index:1;border-radius:8px}
 ol.list li{display:flex;align-items:center}
+ol.list .sel{
+  width:36px;height:44px;flex:none;display:grid;place-items:center;cursor:pointer;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+}
+ol.list .sel::before{content:'';width:20px;height:20px;border-radius:50%;border:2px solid var(--line);box-sizing:border-box}
+ol.list li.selected{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+ol.list li.selected .sel::before{border-color:var(--accent);background:var(--accent);box-shadow:inset 0 0 0 3px var(--surface)}
+ol.list li.dragging[data-more]::after{
+  content:attr(data-more);position:absolute;right:48px;top:-8px;background:var(--accent);color:var(--accent-ink);
+  font-size:.72rem;font-weight:700;padding:2px 8px;border-radius:999px;
+}
+.selbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;font-size:.85rem;color:var(--muted)}
+.selbar[hidden]{display:none}
+.selbar button{flex:none;padding:6px 12px;border-radius:999px;background:var(--chip);font-size:.8rem;color:var(--ink)}
 ol.list li > button:first-child{flex:1;min-width:0}
 ol.list .mv{
   width:40px;height:40px;flex:none;display:grid;place-items:center;grid-template-columns:none;
@@ -168,7 +182,7 @@ button:disabled{opacity:.35;cursor:default}
 <body>
 <div class="wrap">
   <header>
-    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.4</span></h1>
+    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.5</span></h1>
     <span class="count" id="count"></span>
   </header>
   <div class="pickers">
@@ -192,6 +206,10 @@ button:disabled{opacity:.35;cursor:default}
       <option value="date-old">古い順</option>
       <option value="custom">自分で並べる</option>
     </select>
+  </div>
+  <div class="selbar" id="selbar" hidden>
+    <span id="selCount"></span>
+    <button id="selClear">選択解除</button>
   </div>
   <ol class="list" id="list"></ol>
   <p class="noresult" id="noresult" hidden>一致する曲がありません。</p>
@@ -231,7 +249,7 @@ button:disabled{opacity:.35;cursor:default}
     <span>新しく増えた曲だけを読み込みます。<br>前回の曲はそのまま続きから再生できます。</span>
   </label>
   <button class="start-skip" id="startSkip">選ばずに始める</button>
-  <p class="start-ver">トルミル プレーヤー v2.4</p>
+  <p class="start-ver">トルミル プレーヤー v2.5</p>
 </div>
 
 <div class="dim" id="dim" role="dialog" aria-label="省電力モード">
@@ -410,6 +428,7 @@ button:disabled{opacity:.35;cursor:default}
 
   const collator = new Intl.Collator('ja', { numeric: true });
   let sortMode = LS.get('sort', 'name');
+  const selected = new Set();
   const sortTracks = () => {
     const byName = (a, b) => collator.compare(titleOf(a), titleOf(b)) || collator.compare(a.id, b.id);
     if (sortMode === 'name-desc') tracks.sort((a, b) => byName(b, a));
@@ -570,6 +589,20 @@ button:disabled{opacity:.35;cursor:default}
       b.addEventListener('pointermove', e => { if (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10) cancel(); });
       b.addEventListener('contextmenu', e => e.preventDefault());
       b.onclick = () => { if (fired){ fired = false; return; } buildOrder(i); load(i, { autoplay: true }); };
+      if (sortMode === 'custom'){
+        const sel = document.createElement('span');
+        sel.className = 'sel'; sel.setAttribute('role', 'checkbox');
+        sel.setAttribute('aria-label', 'まとめて移動する曲に選ぶ');
+        sel.setAttribute('aria-checked', selected.has(t.id));
+        li.classList.toggle('selected', selected.has(t.id));
+        sel.onclick = () => {
+          if (selected.has(t.id)) selected.delete(t.id); else selected.add(t.id);
+          li.classList.toggle('selected', selected.has(t.id));
+          sel.setAttribute('aria-checked', selected.has(t.id));
+          renderSelbar();
+        };
+        li.appendChild(sel);
+      }
       li.appendChild(b);
       if (sortMode === 'custom'){
         li.classList.add('movable');
@@ -591,6 +624,7 @@ button:disabled{opacity:.35;cursor:default}
     $('empty').hidden = tracks.length > 0;
     $('clearBtn').hidden = tracks.length === 0;
     $('tools').hidden = tracks.length === 0;
+    renderSelbar();
     applyFilter();
     $('count').textContent = tracks.length ? tracks.length + '曲' : '';
     ['prevBtn','nextBtn','playBtn','backBtn','fwdBtn'].forEach(id => $(id).disabled = !tracks.length);
@@ -917,6 +951,12 @@ button:disabled{opacity:.35;cursor:default}
     reordering = true;
     const list = $('list');
     const cur = current >= 0 ? tracks[current] : null;
+    // dragging a selected song moves every selected song together (keeping their order)
+    const group = selected.has(li.dataset.id)
+      ? [...list.children].filter(x => selected.has(x.dataset.id))
+      : [li];
+    group.forEach(g => { if (g !== li) g.remove(); });
+    if (group.length > 1) li.dataset.more = group.length + '曲';
     li.classList.add('dragging');
     let lastY = y0;
     const place = y => {
@@ -939,6 +979,12 @@ button:disabled{opacity:.35;cursor:default}
       removeEventListener('pointerup', onUp);
       removeEventListener('pointercancel', onUp);
       li.classList.remove('dragging');
+      delete li.dataset.more;
+      if (group.length > 1){
+        const ref = li.nextSibling;
+        li.remove();
+        group.forEach(g => list.insertBefore(g, ref));
+      }
       const rank = new Map([...list.children].map((x, k) => [x.dataset.id, k]));
       tracks.sort((a, b) => rank.get(a.id) - rank.get(b.id));
       LS.set('customOrder', tracks.map(t => t.id));
@@ -949,11 +995,21 @@ button:disabled{opacity:.35;cursor:default}
     addEventListener('pointercancel', onUp);
   }
 
+  // ---------- multi-select ----------
+  function renderSelbar(){
+    [...selected].forEach(id => { if (!tracks.some(t => t.id === id)) selected.delete(id); });
+    const n = sortMode === 'custom' ? selected.size : 0;
+    $('selbar').hidden = n === 0;
+    $('selCount').textContent = n + '曲を選択中（選んだ曲の≡を長押しして動かすと、まとめて移動します）';
+  }
+  $('selClear').onclick = () => { selected.clear(); renderList(); };
+
   $('sortSel').value = sortMode;
   $('sortSel').onchange = e => {
     const cur = current >= 0 ? tracks[current] : null;
     sortMode = e.target.value;
     LS.set('sort', sortMode);
+    selected.clear();
     if (sortMode === 'custom' && !LS.get('customOrder', []).length) LS.set('customOrder', tracks.map(t => t.id));
     sortTracks();
     afterReorder(cur);
@@ -1021,7 +1077,7 @@ button:disabled{opacity:.35;cursor:default}
 
   // ---------- auto update ----------
   // compares this page's version with the one on the server and reloads the newest page
-  const APP_VERSION = 'v2.4';
+  const APP_VERSION = 'v2.5';
   async function checkUpdate(){
     if (!navigator.onLine || !audio.paused) return;
     try {
