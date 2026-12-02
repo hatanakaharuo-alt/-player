@@ -185,7 +185,7 @@ button:disabled{opacity:.35;cursor:default}
 <body>
 <div class="wrap">
   <header>
-    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.6</span></h1>
+    <h1><svg class="logo" viewBox="0 0 180 180" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#0F7C8C"/><path d="M38 104V92a52 52 0 0 1 104 0v12" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/><rect x="26" y="96" width="28" height="48" rx="12" fill="#fff"/><rect x="126" y="96" width="28" height="48" rx="12" fill="#fff"/><circle cx="90" cy="118" r="26" fill="#fff"/><path d="M82 104v28l23-14z" fill="#0F7C8C"/></svg>トルミル プレーヤー<span class="ver">v2.7</span></h1>
     <span class="count" id="count"></span>
   </header>
   <div class="pickers">
@@ -253,7 +253,7 @@ button:disabled{opacity:.35;cursor:default}
     <span>新しく増えた曲だけを読み込みます。<br>前回の曲はそのまま続きから再生できます。</span>
   </label>
   <button class="start-skip" id="startSkip">選ばずに始める</button>
-  <p class="start-ver">トルミル プレーヤー v2.6</p>
+  <p class="start-ver">トルミル プレーヤー v2.7</p>
 </div>
 
 <div class="dim" id="dim" role="dialog" aria-label="省電力モード">
@@ -440,9 +440,18 @@ button:disabled{opacity:.35;cursor:default}
     else if (sortMode === 'date-new') tracks.sort((a, b) => (b.date || 0) - (a.date || 0) || byName(a, b));
     else if (sortMode === 'date-old') tracks.sort((a, b) => (a.date || 0) - (b.date || 0) || byName(a, b));
     else if (sortMode === 'custom'){
-      const rank = new Map(LS.get('customOrder', []).map((id, i) => [id, i]));
-      const r = t => rank.has(t.id) ? rank.get(t.id) : 1e9;
-      tracks.sort((a, b) => r(a) - r(b) || byName(a, b));
+      // keep the saved order; insert newly added songs where their file name fits
+      const byFile = (a, b) => collator.compare(displayName(a.name), displayName(b.name)) || collator.compare(a.id, b.id);
+      const byId = new Map(tracks.map(t => [t.id, t]));
+      const ordered = LS.get('customOrder', []).map(id => byId.get(id)).filter(Boolean);
+      const known = new Set(ordered.map(t => t.id));
+      const fresh = tracks.filter(t => !known.has(t.id)).sort(byFile);
+      for (const t of fresh){
+        const k = ordered.findIndex(x => byFile(t, x) < 0);
+        if (k < 0) ordered.push(t); else ordered.splice(k, 0, t);
+      }
+      tracks.splice(0, tracks.length, ...ordered);
+      if (fresh.length) LS.set('customOrder', tracks.map(t => t.id));
     } else tracks.sort(byName);
   };
   const displayName = n => n.replace(/\.[^.]+$/, '');
@@ -1091,7 +1100,7 @@ button:disabled{opacity:.35;cursor:default}
 
   // ---------- auto update ----------
   // compares this page's version with the one on the server and reloads the newest page
-  const APP_VERSION = 'v2.6';
+  const APP_VERSION = 'v2.7';
   async function checkUpdate(){
     if (!navigator.onLine || !audio.paused) return;
     try {
